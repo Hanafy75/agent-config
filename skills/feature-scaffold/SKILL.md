@@ -21,8 +21,11 @@ Ask (or infer from context):
 2. What properties does it have?
 3. What use cases are needed? (CRUD? Custom operations?)
 4. Any relationships to existing entities?
+5. **Data access pattern** — always ask this explicitly:
+   > "Should I use the **Repository Pattern** (`I{EntityName}Repository`) or **direct `IAppDbContext`** for this feature?"
 
-If the user provides enough context, proceed directly without asking.
+Do NOT default to either pattern. Wait for the answer before generating steps 3, 6, and 8.
+For all other questions: if the user provides enough context, proceed directly without asking.
 
 ---
 
@@ -71,12 +74,11 @@ public sealed record {EntityName}Dto(
 );
 ```
 
-### 3. Repository Interface
+### 3. Data Access Setup
 
-```
-Application/Interfaces/I{EntityName}Repository.cs
-```
+**If Repository Pattern chosen:**
 
+Create `Application/Common/Interfaces/I{EntityName}Repository.cs`:
 ```csharp
 public interface I{EntityName}Repository
 {
@@ -86,6 +88,17 @@ public interface I{EntityName}Repository
     Task UpdateAsync({EntityName} entity, CancellationToken ct = default);
     Task DeleteAsync({EntityName} entity, CancellationToken ct = default);
 }
+```
+
+**If IAppDbContext chosen:**
+
+Add the set to `Application/Common/Interfaces/IAppDbContext.cs`:
+```csharp
+DbSet<{EntityName}> {EntityName}s { get; }
+```
+And to `Infrastructure/Persistence/AppDbContext.cs`:
+```csharp
+public DbSet<{EntityName}> {EntityName}s => Set<{EntityName}>();
 ```
 
 ### 4. Commands & Queries (one per use case)
@@ -114,12 +127,11 @@ Infrastructure/Persistence/Configurations/{EntityName}Configuration.cs
 Fluent API only — no data annotations.
 Include all property constraints, relationships, and indexes.
 
-### 6. Repository Implementation
+### 6. Data Access Implementation
 
-```
-Infrastructure/Repositories/{EntityName}Repository.cs
-```
+**If Repository Pattern chosen:**
 
+Create `Infrastructure/Repositories/{EntityName}Repository.cs`:
 ```csharp
 public sealed class {EntityName}Repository(AppDbContext context)
     : I{EntityName}Repository
@@ -135,8 +147,28 @@ public sealed class {EntityName}Repository(AppDbContext context)
         await context.{EntityName}s.AddAsync(entity, ct);
         await context.SaveChangesAsync(ct);
     }
-
     // UpdateAsync, DeleteAsync...
+}
+```
+
+**If IAppDbContext chosen:**
+
+Handlers inject `IAppDbContext` directly:
+```csharp
+public sealed class Get{EntityName}ByIdHandler(IAppDbContext db)
+    : IRequestHandler<Get{EntityName}ByIdQuery, Result<{EntityName}Dto>>
+{
+    public async Task<Result<{EntityName}Dto>> Handle(Get{EntityName}ByIdQuery request, CancellationToken ct)
+    {
+        var entity = await db.{EntityName}s
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == request.Id, ct);
+
+        if (entity is null)
+            return Result<{EntityName}Dto>.Failure("Not found.", 404);
+
+        return Result<{EntityName}Dto>.Success(new {EntityName}Dto(entity.Id /*, ... */));
+    }
 }
 ```
 
@@ -175,9 +207,16 @@ public sealed class {EntityName}sController(ISender sender) : ControllerBase
 
 ### 8. DI Registration
 
-Add to the Infrastructure registration extension:
+**If Repository Pattern chosen:**
 ```csharp
+// In Infrastructure/DependencyInjection.cs
 services.AddScoped<I{EntityName}Repository, {EntityName}Repository>();
+```
+
+**If IAppDbContext chosen:**
+Nothing to register — `IAppDbContext` is already wired:
+```csharp
+services.AddScoped<IAppDbContext>(sp => sp.GetRequiredService<AppDbContext>());
 ```
 
 ---
@@ -185,6 +224,9 @@ services.AddScoped<I{EntityName}Repository, {EntityName}Repository>();
 ## Step 3 — After Generating
 
 Remind the user to:
-1. Add `DbSet<{EntityName}>` to `AppDbContext`.
-2. Create and apply the EF Core migration: `dotnet ef migrations add Add_{EntityName}s_Table`.
-3. Register the new repository in the DI extension method.
+1. Verify the `DbSet<{EntityName}>` is added to both `IAppDbContext` and `AppDbContext`.
+2. Create and apply the EF Core migration:
+   ```
+   dotnet ef migrations add Add_{EntityName}s --project Clinic-system.Infrastructure --startup-project Clinic-system.Api
+   dotnet ef database update --project Clinic-system.Infrastructure --startup-project Clinic-system.Api
+   ```
